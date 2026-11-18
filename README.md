@@ -112,3 +112,5 @@ npx vercel dev
   - © OpenStreetMap contributors, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
   - [korea-mcp](https://www.npmjs.com/package/korea-mcp)의 데이터를 가공했습니다.
   - 이 파일은 ODbL을 따릅니다. 자세한 내용은 `data/LICENSE.md`를 참고하세요.
+
+<!-- pages rebuild 2026-11-18 -->
