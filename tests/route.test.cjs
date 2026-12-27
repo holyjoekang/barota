@@ -125,3 +125,13 @@ test('actual parser ordinary mainline response: retains existing two-direction w
   assert.ok(nodes.get('liveStatus').textContent.includes(bothDirectionsWarning));
   assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
 });
+
+test('reference PDF is original supplied bytes and linked from landing', () => {
+  const pdf = readFileSync(resolve(__dirname,'../data/seoul-metro-2026-12.pdf'));
+  assert.equal(pdf.length,4563825);
+  assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+  assert.equal(require('node:crypto').createHash('sha256').update(pdf).digest('hex'),'cb86b30058c454d14b34e1ab725b282b18714f1ff9eeedcf80cefa79952d21b0');
+  const html = readFileSync(resolve(__dirname,'../index.html'),'utf8');
+  assert.match(html,/id="seoulMetroMapLink" href="data\/seoul-metro-2026-12\.pdf" target="_blank" rel="noopener"/);
+  assert.ok(html.includes('비공식 참고용 노선도 · 2026.12'));
+});

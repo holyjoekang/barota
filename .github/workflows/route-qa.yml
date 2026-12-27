@@ -9,6 +9,7 @@ on:
       - 'index.html'
       - 'style.css'
       - 'data/subway.json'
+      - 'data/seoul-metro-2026-12.pdf'
       - 'tests/**'
       - '.github/workflows/route-qa.yml'
   workflow_dispatch:
