@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { parserResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
 const root = path.resolve(__dirname, '..');
 const files = {};
 for (const [p, type] of [
@@ -30,6 +31,9 @@ async function run() {
         const params = Object.fromEntries(url.searchParams);
         requests.push(params);
         if (arrivals === 'error') return route.fulfill({status:503});
+        if (arrivals === 'parser-unknown' || arrivals === 'parser-verified') {
+          return route.fulfill({json:parserResponse(params.station,params.lineId,params.next,arrivals==='parser-verified')});
+        }
         if (arrivals === 'late') await new Promise(resolve => { releaseLate = resolve; seenLate(); });
         const item = {type:'subway', destination:'검증 열차', seconds:300, heading:params.next+' 방면'};
         const items = arrivals === 'verified' ? [item] :
@@ -103,15 +107,65 @@ async function run() {
       },mode);
       if(mode==='mixed') {
         assert.ok((await txt('#etaInfo')).includes('검증 열차'));
+        assert.ok(!(await txt('#etaInfo')).includes('승강장 안내를 확인하세요'));
         assert.ok(!(await txt('#liveResults')).includes('미확인 열차'));
       } else {
         assert.equal(await txt('#eta'),'도착 정보 없음');
+        assert.equal(await txt('#etaInfo'),'승강장 안내를 확인하세요.');
         assert.ok((await txt('#liveStatus')).includes('승강장 안내를 확인하세요'));
         assert.ok(!(await txt('#liveResults')).includes('미확인 열차'));
       }
       await assertVisibleCard();
       console.log('PASS mobile live fallback',mode);
     }
+    // The actual unchanged Vercel parser can return a directionless train and
+    // a both-directions warning. The large card should not show that warning/ETA.
+    arrivals='parser-unknown';
+    await start('용답','건대입구');
+    await waitArrival('용답','성수');
+    assert.equal(await txt('#eta'),'도착 정보 없음');
+    assert.equal(await txt('#etaInfo'),'승강장 안내를 확인하세요.');
+    assert.ok(!(await txt('#liveStatus')).includes(bothDirectionsWarning));
+    assert.ok((await txt('#liveStatus')).includes(retainedWarning));
+    assert.equal(await txt('#liveResults'),'');
+    await assertVisibleCard();
+    const hint = await page.locator('#etaInfo').evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return {font:parseFloat(getComputedStyle(el).fontSize),top:rect.top,bottom:rect.bottom,height:innerHeight};
+    });
+    assert.ok(hint.font >= 18 && hint.top >= 0 && hint.bottom <= hint.height, 'platform hint must be readable in the first viewport');
+    // Simulate a repeated poll without changing the response. The existing
+    // aria-live hero's top arrival card should not be rewritten for identical text.
+    await page.evaluate(() => {
+      window.hintMutations=0;
+      window.hintObserver=new MutationObserver(records=>{window.hintMutations+=records.length;});
+      window.hintObserver.observe(document.getElementById('liveHero'),{subtree:true,childList:true,characterData:true});
+    });
+    const repeat = page.waitForResponse(res=>res.url().includes('/api/arrivals'));
+    await page.locator('#refreshBtn').click(); await (await repeat).finished();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(()=>window.hintMutations),0);
+    await page.evaluate(()=>window.hintObserver.disconnect());
+    console.log('PASS mobile actual parser no direction and stable card');
+
+    arrivals='parser-verified';
+    await start('용답','건대입구');
+    await waitArrival('용답','성수');
+    assert.notEqual(await txt('#eta'),'도착 정보 없음');
+    assert.ok((await txt('#etaInfo')).includes('성수행'));
+    assert.ok(!(await txt('#etaInfo')).includes('승강장 안내를 확인하세요'));
+    assert.ok((await txt('#liveStatus')).includes(retainedWarning));
+    console.log('PASS mobile actual parser verified direction');
+
+    arrivals='parser-unknown';
+    await start('뚝섬','건대입구');
+    await waitArrival('뚝섬','성수');
+    assert.notEqual(await txt('#eta'),'도착 정보 없음');
+    assert.ok((await txt('#liveStatus')).includes(bothDirectionsWarning));
+    assert.ok((await txt('#liveStatus')).includes(retainedWarning));
+    assert.ok(!(await txt('#etaInfo')).includes('승강장 안내를 확인하세요'));
+    console.log('PASS mobile actual parser ordinary mainline');
+
     // Verified ETA followed by a failed refresh: no stale countdown at a junction.
     arrivals='verified';
     await start('건대입구','용답');
@@ -123,6 +177,7 @@ async function run() {
     await page.locator('#refreshBtn').click();
     await page.waitForFunction(() => document.getElementById('liveStatus').textContent.includes('조회 실패'));
     assert.equal(await txt('#eta'),'도착 정보 없음');
+    assert.equal(await txt('#etaInfo'),'승강장 안내를 확인하세요.');
     assert.equal(await txt('#liveResults'),'');
     assert.ok(!(await txt('#liveStatus')).includes('이전 정보 표시 중'));
     console.log('PASS mobile prior ETA cleared on failure');

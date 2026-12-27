@@ -54,3 +54,74 @@ test('지선 환승 비용을 가장 빠른 경로 선택에도 반영', () => {
   assert.equal(route.transfers, 0);
   assert.equal(route.legs[0].lineId, '7');
 });
+
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const vm = require('node:vm');
+const { parserResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
+
+// Evaluate the unchanged client entry functions with a tiny DOM double. The actual
+// browser QA below exercises the entire page including its startup and listeners.
+function createLiveClient(leg, response) {
+  const nodes = new Map();
+  const makeNode = () => {
+    let value = '', writes = 0;
+    return {
+      get textContent() { return value; },
+      set textContent(text) { value = text; writes++; },
+      get writes() { return writes; },
+      classList:{toggle(){}}, append(){}, replaceChildren(){},
+    };
+  };
+  const document = {
+    getElementById(id) { if (!nodes.has(id)) nodes.set(id,makeNode()); return nodes.get(id); },
+    createElement:makeNode,
+  };
+  const ctx = vm.createContext({
+    document, location:{protocol:'https:',href:'https://barota.test/'},
+    localStorage:{getItem:()=>null}, fetch:async()=>({
+      ok:true, json:async()=>response,
+    }), URL, AbortController, setTimeout, clearTimeout, leg,
+  });
+  const source = readFileSync(resolve(__dirname,'../app.js'),'utf8');
+  const prefix = source.split('// ---- 이벤트 ----')[0];
+  vm.runInContext(prefix + '\nview={}; steps=[{leg}]; stepIndex=0;', ctx);
+  const refresh = () => vm.runInContext('refresh()',ctx);
+  return {nodes,refresh};
+}
+test('actual parser no-direction response: branch card directs to platform without contradictory warning', async () => {
+  const leg = network.findRoute('용답','건대입구').legs[0];
+  const response = parserResponse(leg.from,leg.apiId,leg.next);
+  assert.equal(response.items[0].heading,'내선');
+  assert.ok(response.warnings.includes(bothDirectionsWarning));
+  const {nodes,refresh} = createLiveClient(leg,response);
+  await refresh();
+  assert.equal(nodes.get('eta').textContent,'도착 정보 없음');
+  assert.equal(nodes.get('etaInfo').textContent,'승강장 안내를 확인하세요.');
+  assert.ok(!nodes.get('liveStatus').textContent.includes(bothDirectionsWarning));
+  assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
+  const writes = nodes.get('etaInfo').writes;
+  await refresh();
+  assert.equal(nodes.get('etaInfo').writes,writes,'unchanged live-region prompt should not be written again');
+});
+test('actual parser verified response: branch still displays the next train', async () => {
+  const leg = network.findRoute('용답','건대입구').legs[0];
+  const response = parserResponse(leg.from,leg.apiId,leg.next,true);
+  assert.equal(response.items[0].heading,'성수 방면');
+  const {nodes,refresh} = createLiveClient(leg,response);
+  await refresh();
+  assert.notEqual(nodes.get('eta').textContent,'도착 정보 없음');
+  assert.ok(nodes.get('etaInfo').textContent.includes('성수행'));
+  assert.ok(!nodes.get('etaInfo').textContent.includes('승강장 안내를 확인하세요'));
+  assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
+});
+test('actual parser ordinary mainline response: retains existing two-direction warning and ETA', async () => {
+  const leg = network.findRoute('뚝섬','건대입구').legs[0];
+  assert.equal(leg.serviceId,'2-loop');
+  const response = parserResponse(leg.from,leg.apiId,leg.next);
+  const {nodes,refresh} = createLiveClient(leg,response);
+  await refresh();
+  assert.notEqual(nodes.get('eta').textContent,'도착 정보 없음');
+  assert.ok(nodes.get('liveStatus').textContent.includes(bothDirectionsWarning));
+  assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
+});

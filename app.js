@@ -94,7 +94,10 @@ const legLabel = (leg) => leg.serviceName || leg.line;
 const towardFor = (leg) => (leg.lineId === '2' ? leg.next : leg.to) + ' 방면';
 const needsVerifiedDirection = (leg) => leg.lineId === '2' &&
   (leg.serviceId !== '2-loop' || ['성수', '신도림'].includes(leg.from));
-const directionFallback = '열차 방면을 확인할 수 없습니다. 승강장 안내를 확인하세요.';
+const platformCheck = '승강장 안내를 확인하세요.';
+const directionFallback = '열차 방면을 확인할 수 없습니다. ' + platformCheck;
+// api/arrivals.js 일반 대체 안내: 아래 지선/분기역 화면에서는 양방향을 표시하지 않는다.
+const bothDirectionsWarning = '이 노선은 방향 구분 정보가 없어 양방향을 함께 표시합니다';
 function buildSteps(route) {
   const out = [];
   route.legs.forEach((leg, i) => {
@@ -194,18 +197,25 @@ function trainLabel(item) {
 
 const trainSummary = (item) => [trainLabel(item), trainWhere(item)].filter(Boolean).join(' · ');
 
+// 기존 aria-live 카드에서 같은 안내 문구를 매 조회마다 다시 쓰지 않는다.
+function setLiveText(id, text) {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function renderLive() {
   if (!view) return;
   const leg = currentLeg();
   $('liveHero').classList.toggle('hidden', !leg);
   if (leg) {
-    $('liveHeroStation').textContent = leg.from + '역 · ' + legLabel(leg) + ' ' + towardFor(leg);
+    setLiveText('liveHeroStation', leg.from + '역 · ' + legLabel(leg) + ' ' + towardFor(leg));
     const [first, second] = liveItems;
     const noData = !leg.apiId ? '실시간 정보 미제공' : (fetchedAt ? '도착 정보 없음' : '불러오는 중…');
-    $('eta').textContent = first ? formatRemaining(first) : noData;
-    $('etaInfo').textContent = first ? trainSummary(first) : '';
-    $('etaNext').textContent = second ? formatRemaining(second) : (fetchedAt ? '정보 없음' : '');
-    $('etaNextInfo').textContent = second ? trainSummary(second) : '';
+    const checkPlatform = needsVerifiedDirection(leg) && !first && !!fetchedAt;
+    setLiveText('eta', first ? formatRemaining(first) : noData);
+    setLiveText('etaInfo', first ? trainSummary(first) : (checkPlatform ? platformCheck : ''));
+    setLiveText('etaNext', second ? formatRemaining(second) : (fetchedAt ? '정보 없음' : ''));
+    setLiveText('etaNextInfo', second ? trainSummary(second) : '');
   }
   $('liveResults').replaceChildren(...liveItems.slice(0, 6).map((item) => {
     const el = document.createElement('div');
@@ -262,6 +272,7 @@ async function refresh() {
     // 실제 다음 역 방면이 확인된 열차만 도착시간으로 표시하고, 없으면 승강장 안내를 우선한다.
     if (needsVerifiedDirection(leg)) {
       liveItems = liveItems.filter((x) => x.heading === leg.next + ' 방면');
+      liveWarnings = liveWarnings.filter((warning) => warning !== bothDirectionsWarning);
       if (!liveItems.length) liveWarnings.push(directionFallback);
     }
     fetchedAt = Date.now();
