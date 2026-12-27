@@ -67,6 +67,46 @@ async function run() {
       },{station,next});
       assert.ok(requests.some(x=>x.station===station&&x.next===next&&x.lineId==='1002'));
     }
+    // PDF is the original file and uses the browser's native viewer/new tab.
+    const pdfUrl = 'https://barota.test/data/seoul-metro-2026-12.pdf';
+    const pdf = fs.readFileSync(path.join(root,'data/seoul-metro-2026-12.pdf'));
+    let pdfObservedResolve;
+    const pdfObserved = new Promise(resolve => { pdfObservedResolve=resolve; });
+    await context.route(pdfUrl, async route => {
+      await route.fulfill({status:200,contentType:'application/pdf',body:pdf});
+      pdfObservedResolve();
+    });
+    await page.goto('https://barota.test/');
+    await page.waitForFunction(() => document.getElementById('stationList').options.length > 0);
+    const mapLink = page.getByRole('link',{name:/서울 지하철 노선도/});
+    assert.ok(await mapLink.isVisible());
+    assert.equal(await mapLink.getAttribute('target'),'_blank');
+    assert.equal(await mapLink.getAttribute('rel'),'noopener');
+    const mapDims = await mapLink.evaluate(el => {
+      const r=el.getBoundingClientRect();
+      return {height:r.height,right:r.right,left:r.left,bottom:r.bottom,font:parseFloat(getComputedStyle(el).fontSize),viewport:innerWidth,viewportHeight:innerHeight};
+    });
+    assert.equal(mapDims.viewport,390);
+    assert.ok(mapDims.height>=44 && mapDims.font>=18 && mapDims.left>=0 && mapDims.right<=390 && mapDims.bottom<=mapDims.viewportHeight);
+    await page.locator('#fromInput').fill('용답');
+    await page.locator('#toInput').fill('건대입구');
+    // In headless Chrome PDF can open as a popup or a download; assert the actual PDF request, not its native viewer.
+    const pdfRequest = context.waitForEvent('request',{predicate:req=>req.url()===pdfUrl});
+    await mapLink.click();
+    await pdfRequest;
+    await pdfObserved;
+    assert.equal(page.url(),'https://barota.test/');
+    assert.equal(await page.locator('#fromInput').inputValue(),'용답');
+    assert.equal(await page.locator('#toInput').inputValue(),'건대입구');
+    await page.locator('#routeForm button[type=submit]').click();
+    await page.waitForFunction(() => !document.getElementById('choiceBar').classList.contains('hidden'));
+    assert.equal(await txt('#choiceSub'),'약 13분 · 환승 1회');
+    await page.locator('#changeBtn').click();
+    assert.ok(await page.getByRole('button',{name:'용답 → 건대입구'}).isVisible());
+    await page.getByRole('button',{name:'용답 → 건대입구'}).click();
+    assert.equal(await txt('#choiceSub'),'약 13분 · 환승 1회');
+    for(const other of context.pages()) if(other!==page) await other.close();
+    console.log('PASS mobile reference PDF opens without losing route entry or recent route');
     for (const [from,to,junction,first,second,minutes] of pairs) {
       requests=[]; arrivals='verified';
       await start(from,to);
