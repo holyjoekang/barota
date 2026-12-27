@@ -89,16 +89,28 @@ function showError(msg) {
 }
 
 // ---- 경로 → 단계 ----
+const legLabel = (leg) => leg.serviceName || leg.line;
+// 2호선의 중간 목적역을 실제 행선지로 오해하지 않도록 다음 정차역으로 방면을 안내한다.
+const towardFor = (leg) => (leg.lineId === '2' ? leg.next : leg.to) + ' 방면';
+const needsVerifiedDirection = (leg) => leg.lineId === '2' &&
+  (leg.serviceId !== '2-loop' || ['성수', '신도림'].includes(leg.from));
+const platformCheck = '승강장 안내를 확인하세요.';
+const directionFallback = '열차 방면을 확인할 수 없습니다. ' + platformCheck;
+// api/arrivals.js 일반 대체 안내: 아래 지선/분기역 화면에서는 양방향을 표시하지 않는다.
+const bothDirectionsWarning = '이 노선은 방향 구분 정보가 없어 양방향을 함께 표시합니다';
 function buildSteps(route) {
   const out = [];
   route.legs.forEach((leg, i) => {
-    const toward = leg.to + ' 방면';
+    const toward = towardFor(leg);
+    const label = legLabel(leg);
     const ride = leg.stops + '개 역 · 약 ' + Math.max(1, Math.round(leg.minutes)) + '분';
     if (i === 0) {
-      out.push({ title: leg.from + '역', detail: leg.line + ' ' + toward + ' 승차', note: '다음 역 ' + leg.next + ' · ' + ride, leg });
+      out.push({ title: leg.from + '역', detail: label + ' ' + toward + ' 승차', note: '다음 역 ' + leg.next + ' · ' + ride, leg });
     } else {
-      out.push({ title: leg.from + '역 하차', detail: leg.line + '으로 환승하세요', leg });
-      out.push({ title: leg.line + ' 승차', detail: toward + ' 열차를 타세요', note: '다음 역 ' + leg.next + ' · ' + ride, leg });
+      const sameLine = route.legs[i - 1].lineId === leg.lineId;
+      const detail = sameLine ? '같은 2호선이지만 ' + label + ' 열차로 갈아타세요' : label + '으로 환승하세요';
+      out.push({ title: leg.from + '역 하차', detail, note: sameLine ? '다음 열차의 첫 정차역 ' + leg.next + ' · 승강장 안내 확인' : '', leg });
+      out.push({ title: label + ' 승차', detail: toward + ' 열차를 타세요', note: '다음 역 ' + leg.next + ' · ' + ride, leg });
     }
   });
   out.push({ title: route.to + '역 하차', detail: '목적지 ' + route.to + '역에 도착합니다', leg: null });
@@ -146,6 +158,7 @@ function showStep() {
   document.querySelectorAll('#steps li').forEach((el, i) => el.classList.toggle('active', i === stepIndex));
   $('prevBtn').disabled = stepIndex === 0;
   $('nextBtn').textContent = stepIndex === steps.length - 1 ? '처음으로' : '다음 단계 →';
+  requestSeq++; // 이전 단계에서 시작한 도착정보가 새 단계(목적지 포함)에 표시되지 않도록 한다.
   liveItems = []; liveWarnings = []; fetchedAt = 0;
   renderLive();
   refresh();
@@ -184,18 +197,25 @@ function trainLabel(item) {
 
 const trainSummary = (item) => [trainLabel(item), trainWhere(item)].filter(Boolean).join(' · ');
 
+// 기존 aria-live 카드에서 같은 안내 문구를 매 조회마다 다시 쓰지 않는다.
+function setLiveText(id, text) {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function renderLive() {
   if (!view) return;
   const leg = currentLeg();
   $('liveHero').classList.toggle('hidden', !leg);
   if (leg) {
-    $('liveHeroStation').textContent = leg.from + '역 · ' + leg.line + ' ' + leg.to + ' 방면';
+    setLiveText('liveHeroStation', leg.from + '역 · ' + legLabel(leg) + ' ' + towardFor(leg));
     const [first, second] = liveItems;
     const noData = !leg.apiId ? '실시간 정보 미제공' : (fetchedAt ? '도착 정보 없음' : '불러오는 중…');
-    $('eta').textContent = first ? formatRemaining(first) : noData;
-    $('etaInfo').textContent = first ? trainSummary(first) : '';
-    $('etaNext').textContent = second ? formatRemaining(second) : (fetchedAt ? '정보 없음' : '');
-    $('etaNextInfo').textContent = second ? trainSummary(second) : '';
+    const checkPlatform = needsVerifiedDirection(leg) && !first && !!fetchedAt;
+    setLiveText('eta', first ? formatRemaining(first) : noData);
+    setLiveText('etaInfo', first ? trainSummary(first) : (checkPlatform ? platformCheck : ''));
+    setLiveText('etaNext', second ? formatRemaining(second) : (fetchedAt ? '정보 없음' : ''));
+    setLiveText('etaNextInfo', second ? trainSummary(second) : '');
   }
   $('liveResults').replaceChildren(...liveItems.slice(0, 6).map((item) => {
     const el = document.createElement('div');
@@ -247,15 +267,30 @@ async function refresh() {
     if (!Array.isArray(data.items)) throw Error('잘못된 API 응답');
     if (seq !== requestSeq) return; // 단계가 바뀐 뒤 도착한 이전 응답은 무시
     liveItems = data.items.filter((x) => x.type === 'subway');
-    liveWarnings = data.warnings || [];
+    liveWarnings = Array.isArray(data.warnings) ? [...data.warnings] : [];
+    // 서버의 방향 미제공 시 양방향을 보여주는 일반 대체 동작은 2호선 지선/분기역에서는 금지한다.
+    // 실제 다음 역 방면이 확인된 열차만 도착시간으로 표시하고, 없으면 승강장 안내를 우선한다.
+    if (needsVerifiedDirection(leg)) {
+      liveItems = liveItems.filter((x) => x.heading === leg.next + ' 방면');
+      liveWarnings = liveWarnings.filter((warning) => warning !== bothDirectionsWarning);
+      if (!liveItems.length) liveWarnings.push(directionFallback);
+    }
     fetchedAt = Date.now();
-    $('liveStatus').textContent = leg.from + '역 ' + leg.line + ' ' + leg.to + ' 방면 · '
+    $('liveStatus').textContent = leg.from + '역 ' + legLabel(leg) + ' ' + towardFor(leg) + ' · '
       + new Date().toLocaleTimeString('ko-KR') + ' 기준'
       + (liveWarnings.length ? ' · ' + liveWarnings.join(' / ') : '');
     renderLive();
   } catch (err) {
     if (seq !== requestSeq) return;
-    $('liveStatus').textContent = '실시간 정보 조회 실패: ' + (err.name === 'AbortError' ? '응답 시간 초과' : err.message) + (liveItems.length ? ' (이전 정보 표시 중)' : '');
+    const errorText = '실시간 정보 조회 실패: ' + (err.name === 'AbortError' ? '응답 시간 초과' : err.message);
+    if (needsVerifiedDirection(leg)) {
+      // 이전에 방면을 확인했더라도 새 조회 실패 후에는 지선/분기역에서 오래된 초읽기를 계속 표시하지 않는다.
+      liveItems = []; liveWarnings = []; fetchedAt = Date.now();
+      $('liveStatus').textContent = errorText + ' · ' + directionFallback;
+      renderLive();
+    } else {
+      $('liveStatus').textContent = errorText + (liveItems.length ? ' (이전 정보 표시 중)' : '');
+    }
   }
 }
 

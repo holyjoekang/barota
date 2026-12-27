@@ -6,6 +6,20 @@
   const LINE_SPEED_KMH = { 1: 55, arex: 70, 'gtx-a': 120, shinbundang: 70, gyeongui: 55, gyeongchun: 60, suin: 50, seohae: 60, gyeonggang: 60 };
   const TRANSFER_MIN = 7;                 // 환승 이동 + 평균 대기
 
+  // 서울 2호선의 성수·신정 지선은 본선과 별도 열차를 운행한다.
+  // 표시/실시간 API 노선 ID는 2로 유지하고, 명시 확인된 지선 간선만 운행계통을 분리한다.
+  // 출처: https://mediahub.seoul.go.kr/archives/2016301
+  const LINE2_SERVICES = [
+    { id: '2-seongsu', name: '2호선 성수지선', stations: ['신설동', '용두', '신답', '용답', '성수'] },
+    { id: '2-sinjeong', name: '2호선 신정지선', stations: ['신도림', '도림천', '양천구청', '신정네거리', '까치산'] },
+  ];
+  const LINE2_TRUNK = { id: '2-loop', name: '2호선 본선' };
+  function serviceFor(a, b, line) {
+    if (line !== '2') return { id: line, name: null };
+    return LINE2_SERVICES.find(({ stations }) => stations.some((s, i) =>
+      (s === a && stations[i + 1] === b) || (s === b && stations[i + 1] === a))) || LINE2_TRUNK;
+  }
+
   function distanceKm(a, b) {
     const R = 6371, rad = Math.PI / 180;
     const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
@@ -17,9 +31,12 @@
     const stations = new Map(data.stations.map((s) => [s.name, s]));
     const lines = new Map(data.lines.map((l) => [l.id, l]));
     const adjacency = new Map();
+    const services = new Map();
     const link = (a, b, line) => {
+      const service = serviceFor(a, b, line);
+      services.set(service.id, { line, name: service.name });
       if (!adjacency.has(a)) adjacency.set(a, []);
-      adjacency.get(a).push({ to: b, line });
+      adjacency.get(a).push({ to: b, line, service: service.id });
     };
     for (const [a, b, line] of data.edges) { link(a, b, line); link(b, a, line); }
     const hopMinutes = (a, b, line) => STOP_OVERHEAD_MIN + distanceKm(stations.get(a), stations.get(b)) / (LINE_SPEED_KMH[line] || DEFAULT_SPEED_KMH) * 60;
@@ -32,10 +49,10 @@
       return stations.has(trimmed) ? trimmed : null;
     }
 
-    // 상태 = (역, 타고 있는 노선). 환승 시 TRANSFER_MIN 가산.
+    // 상태 = (역, 타고 있는 운행계통). 동일 노선이라도 열차를 바꿔야 하면 환승 비용을 가산.
     function findRoute(from, to) {
       if (!stations.has(from) || !stations.has(to) || from === to) return null;
-      const key = (st, line) => st + '\u0000' + line;
+      const key = (st, service) => st + '\u0000' + service;
       const dist = new Map([[key(from, ''), 0]]);
       const prev = new Map();
       const queue = [[0, from, '']];
@@ -43,34 +60,35 @@
       while (queue.length) {
         let bi = 0;
         for (let i = 1; i < queue.length; i++) if (queue[i][0] < queue[bi][0]) bi = i;
-        const [d, st, line] = queue.splice(bi, 1)[0];
-        const k = key(st, line);
+        const [d, st, service] = queue.splice(bi, 1)[0];
+        const k = key(st, service);
         if (d > (dist.get(k) ?? Infinity)) continue;
         if (st === to) { goal = k; break; }
         for (const e of adjacency.get(st) || []) {
-          const cost = hopMinutes(st, e.to, e.line) + (line && line !== e.line ? TRANSFER_MIN : 0);
-          const nk = key(e.to, e.line);
+          const cost = hopMinutes(st, e.to, e.line) + (service && service !== e.service ? TRANSFER_MIN : 0);
+          const nk = key(e.to, e.service);
           if (d + cost < (dist.get(nk) ?? Infinity)) {
             dist.set(nk, d + cost);
             prev.set(nk, k);
-            queue.push([d + cost, e.to, e.line]);
+            queue.push([d + cost, e.to, e.service]);
           }
         }
       }
       if (!goal) return null;
       const path = [];
       for (let k = goal; k; k = prev.get(k)) {
-        const [st, line] = k.split('\u0000');
-        path.unshift({ st, line });
+        const [st, service] = k.split('\u0000');
+        path.unshift({ st, service });
       }
-      // 같은 노선 구간을 하나의 leg로 묶기
+      // 같은 열차 운행계통 구간만 하나의 leg로 묶기
       const legs = [];
       for (let i = 1; i < path.length; i++) {
-        const { st, line } = path[i];
+        const { st, service } = path[i];
         const last = legs[legs.length - 1];
-        if (last && last.lineId === line) { last.stations.push(st); continue; }
+        if (last && last.serviceId === service) { last.stations.push(st); continue; }
+        const { line, name } = services.get(service);
         const info = lines.get(line) || {};
-        legs.push({ lineId: line, line: info.name || line, apiId: info.apiId || null, colour: info.colour, stations: [path[i - 1].st, st] });
+        legs.push({ lineId: line, line: info.name || line, serviceId: service, serviceName: name || info.name || line, apiId: info.apiId || null, colour: info.colour, stations: [path[i - 1].st, st] });
       }
       for (const leg of legs) {
         leg.from = leg.stations[0];
