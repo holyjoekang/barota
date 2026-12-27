@@ -21,7 +21,7 @@ async function run() {
   const browser = await chromium.launch({headless:true, ...(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {})});
   try {
     const context = await browser.newContext({viewport:{width:390,height:844}, deviceScaleFactor:1, isMobile:true, hasTouch:true});
-    let arrivals = 'verified', requests = [];
+    let arrivals = 'verified', requests = [], releaseLate, seenLate;
     const page = await context.newPage();
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
@@ -30,6 +30,7 @@ async function run() {
         const params = Object.fromEntries(url.searchParams);
         requests.push(params);
         if (arrivals === 'error') return route.fulfill({status:503});
+        if (arrivals === 'late') await new Promise(resolve => { releaseLate = resolve; seenLate(); });
         const item = {type:'subway', destination:'검증 열차', seconds:300, heading:params.next+' 방면'};
         const items = arrivals === 'verified' ? [item] :
           arrivals === 'unverified' ? [{...item, destination:'미확인 열차', heading:'상행'}] :
@@ -111,6 +112,42 @@ async function run() {
       await assertVisibleCard();
       console.log('PASS mobile live fallback',mode);
     }
+    // Verified ETA followed by a failed refresh: no stale countdown at a junction.
+    arrivals='verified';
+    await start('건대입구','용답');
+    await waitArrival('건대입구','성수');
+    await page.locator('#nextBtn').click();
+    await waitArrival('성수','용답');
+    assert.ok((await txt('#etaInfo')).includes('검증 열차'));
+    arrivals='error';
+    await page.locator('#refreshBtn').click();
+    await page.waitForFunction(() => document.getElementById('liveStatus').textContent.includes('조회 실패'));
+    assert.equal(await txt('#eta'),'도착 정보 없음');
+    assert.equal(await txt('#liveResults'),'');
+    assert.ok(!(await txt('#liveStatus')).includes('이전 정보 표시 중'));
+    console.log('PASS mobile prior ETA cleared on failure');
+
+    // In-flight prior-leg response after the final alight must not change the destination card.
+    arrivals='verified';
+    await page.locator('#nextBtn').click();
+    await waitArrival('성수','용답');
+    arrivals='late';
+    const requested = new Promise(resolve => { seenLate=resolve; });
+    const responsePromise = page.waitForResponse(res=>res.url().includes('/api/arrivals') && res.url().includes('lineId=1002'));
+    await page.locator('#refreshBtn').click();
+    await requested;
+    await page.locator('#nextBtn').click();
+    assert.equal(await txt('#headline'),'용답역 하차');
+    assert.ok(!(await page.locator('#liveHero').isVisible()));
+    const destinationStatus = await txt('#liveStatus');
+    // Release the intercepted late response and let its JSON continuation settle.
+    arrivals='verified'; releaseLate();
+    const response = await responsePromise; await response.finished();
+    await page.evaluate(()=> new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await txt('#liveStatus'),destinationStatus);
+    assert.equal(await txt('#liveResults'),'');
+    assert.ok(!(await page.locator('#liveHero').isVisible()));
+    console.log('PASS mobile late response ignored on final alight');
   } finally { await browser.close(); }
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

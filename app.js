@@ -271,10 +271,14 @@ async function refresh() {
     renderLive();
   } catch (err) {
     if (seq !== requestSeq) return;
-    $('liveStatus').textContent = '실시간 정보 조회 실패: ' + (err.name === 'AbortError' ? '응답 시간 초과' : err.message) + (liveItems.length ? ' (이전 정보 표시 중)' : '');
+    const errorText = '실시간 정보 조회 실패: ' + (err.name === 'AbortError' ? '응답 시간 초과' : err.message);
     if (needsVerifiedDirection(leg)) {
-      $('liveStatus').textContent += ' · ' + directionFallback;
-      if (!liveItems.length) { fetchedAt = Date.now(); renderLive(); }
+      // 이전에 방면을 확인했더라도 새 조회 실패 후에는 지선/분기역에서 오래된 초읽기를 계속 표시하지 않는다.
+      liveItems = []; liveWarnings = []; fetchedAt = Date.now();
+      $('liveStatus').textContent = errorText + ' · ' + directionFallback;
+      renderLive();
+    } else {
+      $('liveStatus').textContent = errorText + (liveItems.length ? ' (이전 정보 표시 중)' : '');
     }
   }
 }
