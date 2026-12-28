@@ -58,7 +58,7 @@ test('지선 환승 비용을 가장 빠른 경로 선택에도 반영', () => {
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const vm = require('node:vm');
-const { parserResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
+const { parserResponse, terminalResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
 
 // Evaluate the unchanged client entry functions with a tiny DOM double. The actual
 // browser QA below exercises the entire page including its startup and listeners.
@@ -81,11 +81,11 @@ function createLiveClient(leg, response) {
     document, location:{protocol:'https:',href:'https://barota.test/'},
     localStorage:{getItem:()=>null}, fetch:async()=>({
       ok:true, json:async()=>response,
-    }), URL, AbortController, setTimeout, clearTimeout, leg,
+    }), URL, AbortController, setTimeout, clearTimeout, leg, fixtureNetwork:network,
   });
   const source = readFileSync(resolve(__dirname,'../app.js'),'utf8');
   const prefix = source.split('// ---- 이벤트 ----')[0];
-  vm.runInContext(prefix + '\nview={}; steps=[{leg}]; stepIndex=0;', ctx);
+  vm.runInContext(prefix + '\nnetwork=fixtureNetwork; view={}; steps=[{leg}]; stepIndex=0;', ctx);
   const refresh = () => vm.runInContext('refresh()',ctx);
   return {nodes,refresh};
 }
@@ -115,14 +115,15 @@ test('actual parser verified response: branch still displays the next train', as
   assert.ok(!nodes.get('etaInfo').textContent.includes('승강장 안내를 확인하세요'));
   assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
 });
-test('actual parser ordinary mainline response: retains existing two-direction warning and ETA', async () => {
+test('actual parser ordinary mainline response: unknown direction cannot establish boardability', async () => {
   const leg = network.findRoute('뚝섬','건대입구').legs[0];
   assert.equal(leg.serviceId,'2-loop');
   const response = parserResponse(leg.from,leg.apiId,leg.next);
   const {nodes,refresh} = createLiveClient(leg,response);
   await refresh();
-  assert.notEqual(nodes.get('eta').textContent,'도착 정보 없음');
-  assert.ok(nodes.get('liveStatus').textContent.includes(bothDirectionsWarning));
+  assert.equal(nodes.get('eta').textContent,'도착 정보 없음');
+  assert.equal(nodes.get('etaInfo').textContent,'승강장 안내를 확인하세요.');
+  assert.ok(!nodes.get('liveStatus').textContent.includes(bothDirectionsWarning));
   assert.ok(nodes.get('liveStatus').textContent.includes(retainedWarning));
 });
 
@@ -134,4 +135,48 @@ test('reference PDF is original supplied bytes and linked from landing', () => {
   const html = readFileSync(resolve(__dirname,'../index.html'),'utf8');
   assert.match(html,/id="seoulMetroMapLink" href="data\/seoul-metro-2026-12\.pdf" target="_blank" rel="noopener"/);
   assert.ok(html.includes('비공식 참고용 노선도 · 2026.12'));
+});
+
+for (const [from,to,candidates,expected] of [
+  ['성수','건대입구',[['성수','건대입구',40],['삼성','건대입구',120],['성수','뚝섬',20]],'삼성행'],
+  ['뚝섬','건대입구',[['성수','성수',40],['삼성','성수',120]],'삼성행'],
+  ['성수','건대입구',[['성수','건대입구',40]],null],
+  ['신도림','문래',[['신도림','문래',40],['당산','문래',120]],'당산행'],
+  ['대림','문래',[['신도림','신도림',40],['당산','신도림',120]],'당산행'],
+  ['뚝섬','한양대',[['성수','한양대',40]],'성수행'], // 명목 순환 종착역은 하차역 뒤에 있음
+  ['성수','용답',[['성수','용답',40],['신설동','용답',120]],'신설동행'],
+]) {
+  test('terminal coverage '+from+' → '+to+' '+(expected||'ambiguous'),async()=>{
+    const leg=network.findRoute(from,to).legs[0];
+    assert.equal(leg.lineId,'2');
+    const response=terminalResponse(leg.from,leg.apiId,leg.next,candidates);
+    // The original server still includes the faster mismatched terminal: UI must filter it.
+    const {nodes,refresh}=createLiveClient(leg,response);
+    await refresh();
+    if(expected) {
+      assert.ok(nodes.get('etaInfo').textContent.includes(expected));
+      assert.notEqual(nodes.get('eta').textContent,'도착 정보 없음');
+      assert.equal(nodes.get('etaNext').textContent,'정보 없음');
+    }else{
+      assert.equal(nodes.get('eta').textContent,'도착 정보 없음');
+      assert.equal(nodes.get('etaInfo').textContent,'승강장 안내를 확인하세요.');
+    }
+  });
+}
+test('fictional commute legs maintain covered 2호선 alternatives and other line behavior',()=>{
+  for (const [from,to] of [['잠실나루','판교'],['판교','잠실나루']]) {
+    const route=network.findRoute(from,to);
+    assert.equal(route.transfers,1);
+    for (const leg of route.legs) {
+      const response=terminalResponse(leg.from,leg.apiId,leg.next,[[leg.to,leg.next,120]]);
+      assert.equal(network.arrivalCoverage(leg,response.items[0]),'covered');
+    }
+  }
+});
+test('contradictory headsign, unknown terminus, and express remain unverified',()=>{
+  const leg=network.findRoute('성수','건대입구').legs[0];
+  const item={heading:'건대입구 방면',destination:'삼성행',trainLine:'성수행 - 건대입구방면'};
+  assert.equal(network.arrivalCoverage(leg,item),'unknown');
+  assert.equal(network.arrivalCoverage(leg,{...item,trainLine:'',destination:'미확인행'}),'unknown');
+  assert.equal(network.arrivalCoverage(leg,{...item,trainLine:'',express:true}),'unknown');
 });
