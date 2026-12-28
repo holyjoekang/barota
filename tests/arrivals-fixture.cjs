@@ -11,4 +11,12 @@ function parserResponse(station, lineId, next, knownDirection = false) {
   const { trains, warning } = parseSubway({realtimeArrivalList:[row]}, station, lineId, next);
   return {items:trains,warnings:[warning,retainedWarning].filter(Boolean)};
 }
-module.exports = { parserResponse, bothDirectionsWarning, retainedWarning };
+function terminalResponse(station, lineId, next, candidates) {
+  const rows = candidates.map(([terminal, heading, seconds]) => ({
+    subwayId: Number(lineId), trainLineNm: terminal + '행 - ' + heading + '방면',
+    updnLine:'내선', arvlCd:3, barvlDt:seconds, bstatnNm:terminal
+  }));
+  const {trains, warning} = parseSubway({realtimeArrivalList:rows},station,lineId,next);
+  return {items:trains,warnings:[warning,retainedWarning].filter(Boolean)};
+}
+module.exports = { parserResponse, terminalResponse, bothDirectionsWarning, retainedWarning };
