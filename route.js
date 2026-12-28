@@ -101,7 +101,36 @@
       return { from, to, legs, minutes: Math.round(minutes), transfers: legs.length - 1 };
     }
 
-    return { stations, lines, resolve, findRoute, names: [...stations.keys()] };
+    // 2호선에서 같은 방면만으로 해당 하차역까지 가는지 단정할 수 없다.
+    // 알려진 행선역과 다음 정차역을 같은 운행계통의 순서에서 비교한다.
+    // 동일 역명의 본선 순환 열차는 현재 위치/종착 여부를 구분할 독립 운행 정보가 없으면 보류한다.
+    function arrivalCoverage(leg, item) {
+      if (leg.lineId !== '2') return 'covered';
+      if (item.heading !== leg.next + ' 방면' || item.express) return 'unknown';
+      const terminal = resolve(String(item.destination || '').replace(/행$/, ''));
+      if (!terminal) return 'unknown';
+      const reportedTerminal = /^\s*(.+?)행\s*-/.exec(String(item.trainLine || ''));
+      if (reportedTerminal && resolve(reportedTerminal[1]) !== terminal) return 'unknown';
+      if (terminal === leg.from) return leg.serviceId === '2-loop' ? 'unknown' : 'incompatible';
+      const path = [leg.from, leg.next];
+      const neighbors = (station) => [...new Set((adjacency.get(station) || [])
+        .filter(e => e.service === leg.serviceId).map(e => e.to))];
+      if (!neighbors(leg.from).includes(leg.next)) return 'unknown';
+      // 각 2호선 운행계통은 단일 경로 또는 순환이다. 분기/누락은 추정하지 않는다.
+      while (path.length <= stations.size) {
+        const prev = path[path.length - 2], current = path[path.length - 1];
+        const options = neighbors(current).filter(s => s !== prev);
+        if (!options.length) break;
+        if (options.length !== 1) return 'unknown';
+        if (path.includes(options[0])) break;
+        path.push(options[0]);
+      }
+      if (!leg.stations.every((st,i) => path[i] === st)) return 'unknown';
+      const end = path.indexOf(terminal);
+      if (end < 0) return 'unknown';
+      return end < leg.stations.length - 1 ? 'incompatible' : 'covered';
+    }
+    return { stations, lines, resolve, findRoute, arrivalCoverage, names: [...stations.keys()] };
   }
 
   const api = { createNetwork };
