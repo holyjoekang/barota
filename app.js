@@ -92,10 +92,9 @@ function showError(msg) {
 const legLabel = (leg) => leg.serviceName || leg.line;
 // 2호선의 중간 목적역을 실제 행선지로 오해하지 않도록 다음 정차역으로 방면을 안내한다.
 const towardFor = (leg) => (leg.lineId === '2' ? leg.next : leg.to) + ' 방면';
-const needsVerifiedDirection = (leg) => leg.lineId === '2' &&
-  (leg.serviceId !== '2-loop' || ['성수', '신도림'].includes(leg.from));
+const needsVerifiedCoverage = (leg) => leg.lineId === '2';
 const platformCheck = '승강장 안내를 확인하세요.';
-const directionFallback = '열차 방면을 확인할 수 없습니다. ' + platformCheck;
+const directionFallback = '하차역까지 가는 열차 정보를 확인할 수 없습니다. ' + platformCheck;
 // api/arrivals.js 일반 대체 안내: 아래 지선/분기역 화면에서는 양방향을 표시하지 않는다.
 const bothDirectionsWarning = '이 노선은 방향 구분 정보가 없어 양방향을 함께 표시합니다';
 function buildSteps(route) {
@@ -211,7 +210,7 @@ function renderLive() {
     setLiveText('liveHeroStation', leg.from + '역 · ' + legLabel(leg) + ' ' + towardFor(leg));
     const [first, second] = liveItems;
     const noData = !leg.apiId ? '실시간 정보 미제공' : (fetchedAt ? '도착 정보 없음' : '불러오는 중…');
-    const checkPlatform = needsVerifiedDirection(leg) && !first && !!fetchedAt;
+    const checkPlatform = needsVerifiedCoverage(leg) && !first && !!fetchedAt;
     setLiveText('eta', first ? formatRemaining(first) : noData);
     setLiveText('etaInfo', first ? trainSummary(first) : (checkPlatform ? platformCheck : ''));
     setLiveText('etaNext', second ? formatRemaining(second) : (fetchedAt ? '정보 없음' : ''));
@@ -268,10 +267,10 @@ async function refresh() {
     if (seq !== requestSeq) return; // 단계가 바뀐 뒤 도착한 이전 응답은 무시
     liveItems = data.items.filter((x) => x.type === 'subway');
     liveWarnings = Array.isArray(data.warnings) ? [...data.warnings] : [];
-    // 서버의 방향 미제공 시 양방향을 보여주는 일반 대체 동작은 2호선 지선/분기역에서는 금지한다.
-    // 실제 다음 역 방면이 확인된 열차만 도착시간으로 표시하고, 없으면 승강장 안내를 우선한다.
-    if (needsVerifiedDirection(leg)) {
-      liveItems = liveItems.filter((x) => x.heading === leg.next + ' 방면');
+    // 2호선은 방면뿐 아니라 알려진 행선역이 하차역까지 이어지는 경우에만 초읽기를 표시한다.
+    // 동일 역명 본선 순환/종착 등 모호한 정보는 승강장 확인으로 보류한다.
+    if (needsVerifiedCoverage(leg)) {
+      liveItems = liveItems.filter((x) => network.arrivalCoverage(leg, x) === 'covered');
       liveWarnings = liveWarnings.filter((warning) => warning !== bothDirectionsWarning);
       if (!liveItems.length) liveWarnings.push(directionFallback);
     }
@@ -283,7 +282,7 @@ async function refresh() {
   } catch (err) {
     if (seq !== requestSeq) return;
     const errorText = '실시간 정보 조회 실패: ' + (err.name === 'AbortError' ? '응답 시간 초과' : err.message);
-    if (needsVerifiedDirection(leg)) {
+    if (needsVerifiedCoverage(leg)) {
       // 이전에 방면을 확인했더라도 새 조회 실패 후에는 지선/분기역에서 오래된 초읽기를 계속 표시하지 않는다.
       liveItems = []; liveWarnings = []; fetchedAt = Date.now();
       $('liveStatus').textContent = errorText + ' · ' + directionFallback;
