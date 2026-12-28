@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const { parserResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
+const { parserResponse, terminalResponse, bothDirectionsWarning, retainedWarning } = require('./arrivals-fixture.cjs');
 const root = path.resolve(__dirname, '..');
 const files = {};
 for (const [p, type] of [
@@ -34,8 +34,14 @@ async function run() {
         if (arrivals === 'parser-unknown' || arrivals === 'parser-verified') {
           return route.fulfill({json:parserResponse(params.station,params.lineId,params.next,arrivals==='parser-verified')});
         }
+        if (arrivals === 'commute') {
+          const terminal=params.lineId==='1002'?(params.station==='잠실나루'?'강남':'잠실나루'):params.next;
+          return route.fulfill({json:terminalResponse(params.station,params.lineId,params.next,[[terminal,params.next,120]])});
+        }
+        if (arrivals === 'terminal-mixed') return route.fulfill({json:terminalResponse(params.station,params.lineId,params.next,[[params.station,params.next,40],['삼성',params.next,120]])});
+        if (arrivals === 'terminal-ambiguous') return route.fulfill({json:terminalResponse(params.station,params.lineId,params.next,[[params.station,params.next,40]])});
         if (arrivals === 'late') await new Promise(resolve => { releaseLate = resolve; seenLate(); });
-        const item = {type:'subway', destination:'검증 열차', seconds:300, heading:params.next+' 방면'};
+        const item = {type:'subway', destination:params.next+'행', seconds:300, heading:params.next+' 방면'};
         const items = arrivals === 'verified' ? [item] :
           arrivals === 'unverified' ? [{...item, destination:'미확인 열차', heading:'상행'}] :
           arrivals === 'mixed' ? [{...item,destination:'미확인 열차',heading:'상행'},item] : [];
@@ -146,7 +152,7 @@ async function run() {
         return mode==='error' ? s.includes('조회 실패') : s.includes('기준');
       },mode);
       if(mode==='mixed') {
-        assert.ok((await txt('#etaInfo')).includes('검증 열차'));
+        assert.ok((await txt('#etaInfo')).includes('용답행'));
         assert.ok(!(await txt('#etaInfo')).includes('승강장 안내를 확인하세요'));
         assert.ok(!(await txt('#liveResults')).includes('미확인 열차'));
       } else {
@@ -200,11 +206,41 @@ async function run() {
     arrivals='parser-unknown';
     await start('뚝섬','건대입구');
     await waitArrival('뚝섬','성수');
-    assert.notEqual(await txt('#eta'),'도착 정보 없음');
-    assert.ok((await txt('#liveStatus')).includes(bothDirectionsWarning));
+    assert.equal(await txt('#eta'),'도착 정보 없음');
+    assert.ok(!(await txt('#liveStatus')).includes(bothDirectionsWarning));
     assert.ok((await txt('#liveStatus')).includes(retainedWarning));
-    assert.ok(!(await txt('#etaInfo')).includes('승강장 안내를 확인하세요'));
+    assert.equal(await txt('#etaInfo'),'승강장 안내를 확인하세요.');
     console.log('PASS mobile actual parser ordinary mainline');
+
+    arrivals='terminal-mixed';
+    await start('성수','건대입구');
+    await waitArrival('성수','건대입구');
+    assert.ok((await txt('#etaInfo')).includes('삼성행'));
+    assert.ok(!(await txt('#liveResults')).includes('성수행'));
+    arrivals='terminal-ambiguous';
+    await page.locator('#refreshBtn').click();
+    await page.waitForFunction(()=>document.getElementById('eta').textContent==='도착 정보 없음');
+    assert.equal(await txt('#etaInfo'),'승강장 안내를 확인하세요.');
+    await assertVisibleCard();
+    console.log('PASS mobile terminal mismatch and ambiguous loop fallback');
+
+    // Existing saved commute flow with fictional endpoints, not device data.
+    await page.goto('https://barota.test/');
+    await page.evaluate(()=>localStorage.setItem('barotaCommute',JSON.stringify({home:'잠실나루',work:'판교'})));
+    await page.reload();
+    await page.waitForFunction(()=>document.getElementById('stationList').options.length>0);
+    arrivals='commute';
+    await page.locator('#toWorkBtn').click();
+    assert.ok((await txt('#choiceLabel')).includes('잠실나루 → 판교'));
+    await page.waitForFunction(()=>document.getElementById('etaInfo').textContent.includes('강남행'));
+    assert.ok((await txt('#choiceSub')).includes('환승 1회'));
+    await page.locator('#changeBtn').click();
+    await page.locator('#toHomeBtn').click();
+    assert.ok((await txt('#choiceLabel')).includes('판교 → 잠실나루'));
+    await page.locator('#nextBtn').click();
+    await page.waitForFunction(()=>document.getElementById('etaInfo').textContent.includes('잠실나루행'));
+    assert.ok((await txt('#choiceSub')).includes('환승 1회'));
+    console.log('PASS mobile saved commute both directions');
 
     // Verified ETA followed by a failed refresh: no stale countdown at a junction.
     arrivals='verified';
@@ -212,7 +248,7 @@ async function run() {
     await waitArrival('건대입구','성수');
     await page.locator('#nextBtn').click();
     await waitArrival('성수','용답');
-    assert.ok((await txt('#etaInfo')).includes('검증 열차'));
+    assert.ok((await txt('#etaInfo')).includes('용답행'));
     arrivals='error';
     await page.locator('#refreshBtn').click();
     await page.waitForFunction(() => document.getElementById('liveStatus').textContent.includes('조회 실패'));
